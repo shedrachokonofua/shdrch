@@ -7,37 +7,28 @@ include:
     inputs:
       job_name: build:image
       stage: build
+  - component: $CI_SERVER_FQDN/so/ci-templates/rgw-sync@1
+    inputs:
+      job_name: deploy-site
+      stage: deploy-site
+      rgw_role_arn: "arn:aws:iam::RGW65051373228719292:role/shdrch-deploy"
+      bucket: shdrch
+      source_dir: public
+      immutable_subdir: ""
+      delete: false
+      exclude: "images/* */.gitkeep"
 
 secret_detection:
   stage: secret-detection
 
 deploy-site:
-  stage: deploy-site
-  image:
-    name: registry.gitlab.home.shdr.ch/so/ci-templates/ci-ops:1.0.2@sha256:4dde5ff6e4b0fe9c1c05d1fe7858e7fe4d29727db6c15f59390750a80b4c15a0
-    entrypoint: [""]
-  needs: []
-  interruptible: false
-  id_tokens:
-    RGW_STS_TOKEN:
-      aud: https://gitlab.home.shdr.ch
-  variables:
-    AETHER_CI_RGW_ROLE: "arn:aws:iam::RGW65051373228719292:role/shdrch-deploy"
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-  script:
-    - . /usr/local/bin/aether-ci-rgw-sts
-    - aws s3 cp public/assets s3://shdrch/assets --recursive --cache-control "public,max-age=60,must-revalidate"
-    - sed "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html > /tmp/index.html
-    - aws s3 cp /tmp/index.html s3://shdrch/index.html --cache-control "public,max-age=60,must-revalidate" --content-type "text/html"
-    - aws s3 cp public/robots.txt s3://shdrch/robots.txt --cache-control "public,max-age=86400" --content-type "text/plain"
-    - aws s3 cp public/sitemap.xml s3://shdrch/sitemap.xml --cache-control "public,max-age=86400" --content-type "application/xml"
+  before_script:
+    - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
+  after_script:
     - |
       if [ -n "${CF_ZONE_ID:-}" ] && [ -n "${CF_API_TOKEN:-}" ]; then
         cf_body=$(mktemp)
-        cf_code=$(curl -sS -o "$cf_body" -w "%{http_code}" -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
-          -H "Authorization: Bearer ${CF_API_TOKEN}" -H "Content-Type: application/json" \
-          --data '{"files":["https://shdr.ch/index.html","https://shdr.ch/","https://shdr.ch/assets/styles.css","https://shdr.ch/assets/app.js"]}' || true)
+        cf_code=$(curl -sS -o "$cf_body" -w "%{http_code}" -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache"           -H "Authorization: Bearer ${CF_API_TOKEN}" -H "Content-Type: application/json"           --data '{"files":["https://shdr.ch/index.html","https://shdr.ch/","https://shdr.ch/assets/styles.css","https://shdr.ch/assets/app.js"]}' || true)
         if [ "$cf_code" = "200" ] && jq -e '.success == true' "$cf_body" >/dev/null 2>&1; then
           echo "CF purge completed"
         else
