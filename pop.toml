@@ -1,0 +1,20 @@
+# Declarative Pop hosting config for shdr.ch.
+# Deployed automatically by GitLab CI (`so/ci-templates/pop-deploy@1`) via
+# zero-secret GitLab CI OIDC (`id_tokens.POP_TOKEN`) with zero static tokens.
+project = "shdrch"
+org = "aether"
+domains = ["shdr.ch"]
+
+[build]
+command = ""
+publish = "public"
+
+[access]
+production = "open"
+aliases = "open"
+
+[feedback]
+enabled = false
+
+[analytics]
+turmeric = false

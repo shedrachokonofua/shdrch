@@ -273,73 +273,43 @@ function toManifest(results: GeneratedImage[]): ManifestEntry[] {
   }));
 }
 
-async function uploadResults(results: GeneratedImage[]) {
-  const s3Endpoint = requireEnv('S3_ENDPOINT');
-  const s3Bucket = requireEnv('S3_BUCKET');
-
-  const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
-  const s3 = new S3Client({
-    endpoint: s3Endpoint,
-    forcePathStyle: true,
-    region: 'us-east-1',
-  });
-
-  for (const result of results) {
-    const data = await Bun.file(result.filepath).arrayBuffer();
-    await s3.send(new PutObjectCommand({
-      Bucket: s3Bucket,
-      Key: `images/${result.filename}`,
-      Body: new Uint8Array(data),
-      ContentType: 'image/webp',
-      CacheControl: 'public, max-age=31536000, immutable',
-    }));
-    console.log(`  Uploaded: images/${result.filename}`);
+async function resolveLitellmApiKey(): Promise<string> {
+  if (process.env.LITELLM_API_KEY) return process.env.LITELLM_API_KEY;
+  const jwt = process.env.OPENBAO_JWT;
+  if (!jwt) {
+    throw new Error('Missing LITELLM_API_KEY (or OPENBAO_JWT for keyless OpenBao OIDC)');
   }
-
-  await s3.send(new PutObjectCommand({
-    Bucket: s3Bucket,
-    Key: 'images/manifest.json',
-    Body: JSON.stringify(toManifest(results), null, 2),
-    ContentType: 'application/json',
-    CacheControl: 'public, max-age=60, must-revalidate',
-  }));
-  console.log('  Uploaded: images/manifest.json');
-}
-
-async function purgeCloudflareManifest() {
-  const cfZoneId = process.env.CF_ZONE_ID || '';
-  const cfApiToken = process.env.CF_API_TOKEN || '';
-
-  if (!cfZoneId || !cfApiToken) {
-    console.log('  CF purge skipped (CF_ZONE_ID/CF_API_TOKEN unset; relying on 60s TTL)');
-    return;
-  }
-
-  const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${cfZoneId}/purge_cache`, {
+  const baoAddr = trimTrailingSlashes(process.env.OPENBAO_ADDR || 'https://bao.home.shdr.ch');
+  const role = process.env.OPENBAO_ROLE || 'shdrch-ci';
+  const loginRes = await fetch(`${baoAddr}/v1/auth/jwt-gitlab/login`, {
     method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${cfApiToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ files: ['https://shdr.ch/images/manifest.json'] }),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role, jwt }),
   });
+  if (!loginRes.ok) {
+    throw new Error(`OpenBao JWT login failed: HTTP ${loginRes.status}`);
+  }
+  const loginBody = await loginRes.json() as { auth?: { client_token?: string } };
+  const token = loginBody.auth?.client_token;
+  if (!token) throw new Error('OpenBao JWT login returned no client_token');
 
-  if (!res.ok) throw new Error(`Cloudflare purge failed: ${res.status} ${await res.text()}`);
-  console.log('  Purged Cloudflare cache for manifest.json');
-}
-
-async function writeLocalManifest(outputDir: string, results: GeneratedImage[]) {
-  const metadataFile = `${outputDir}/manifest.json`;
-  await Bun.write(metadataFile, JSON.stringify(results, null, 2));
-  console.log(`  Metadata saved to: ${metadataFile}`);
+  const secretRes = await fetch(`${baoAddr}/v1/kv/data/shdrch/litellm`, {
+    headers: { 'X-Vault-Token': token },
+  });
+  if (!secretRes.ok) {
+    throw new Error(`OpenBao KV read failed: HTTP ${secretRes.status}`);
+  }
+  const secretBody = await secretRes.json() as { data?: { data?: { api_key?: string } } };
+  const apiKey = secretBody.data?.data?.api_key;
+  if (!apiKey) throw new Error('OpenBao secret kv/shdrch/litellm missing api_key');
+  return apiKey;
 }
 
 async function main() {
-  const apiKey = requireEnv('LITELLM_API_KEY');
-  const litellmHost = trimTrailingSlashes(requireEnv('LITELLM_HOST'));
+  const apiKey = await resolveLitellmApiKey();
+  const litellmHost = trimTrailingSlashes(process.env.LITELLM_HOST || 'https://litellm.home.shdr.ch');
   const comfyuiHost = trimTrailingSlashes(process.env.COMFYUI_HOST || 'https://comfyui.home.shdr.ch');
-  const upload = process.env.UPLOAD === 'true';
-  const outputDir = process.env.IMAGE_OUTPUT_DIR || './storage/images';
+  const outputDir = process.env.IMAGE_OUTPUT_DIR || './public/images';
 
   await ensureDir(outputDir);
 
@@ -359,12 +329,13 @@ async function main() {
     if (result) results.push(result);
   }
 
-  if (upload) {
-    await uploadResults(results);
-    await purgeCloudflareManifest();
-  } else {
-    await writeLocalManifest(outputDir, results);
+  if (results.length === 0) {
+    throw new Error('Failed to generate any images; aborting before manifest write');
   }
+
+  const metadataFile = `${outputDir}/manifest.json`;
+  await Bun.write(metadataFile, JSON.stringify(toManifest(results), null, 2));
+  console.log(`  Manifest saved to: ${metadataFile}`);
 
   console.log('\n=== Generation Complete ===');
   console.log(`Generated ${results.length} images`);
