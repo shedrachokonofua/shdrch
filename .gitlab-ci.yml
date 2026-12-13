@@ -37,7 +37,7 @@ secret_detection:
 
 generate:images:
   stage: generate
-  image: docker.io/oven/bun:1.3.14-slim
+  image: docker.io/oven/bun:1.4.5-slim
   needs: []
   id_tokens:
     OPENBAO_JWT:
