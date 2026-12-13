@@ -4,7 +4,7 @@
 # Resources:
 #   * RGW Bucket + WebsiteConfig + BucketPolicy (native AWS provider)
 #   * RGW IAM Roles + RolePolicies for cron + deploy (native AWS provider)
-#   * K8s Namespace + ServiceAccount + Secret + CronJob
+#   * K8s Namespace + ServiceAccount + Secret (image generation moved to GitLab CI generate:images; CronJob retired 2026-12-13)
 #
 # Auth flow (no aether-root anywhere):
 #   * `scripts/login.sh` mints a Keycloak ID token via device flow against
@@ -174,7 +174,7 @@ resource "aws_iam_role_policy" "shdrch_deploy_rw" {
   policy   = local.s3_rw_policy
 }
 
-# ─── K8s: Namespace + ServiceAccount + Secret + CronJob ──────────────────────
+# ─── K8s: Namespace + ServiceAccount + Secret ────────────────────────────────
 
 resource "kubernetes_namespace_v1" "shdrch" {
   metadata {
@@ -206,101 +206,6 @@ resource "kubernetes_secret_v1" "env" {
     AWS_REGION                  = "us-east-1"
     AWS_ENDPOINT_URL            = local.rgw_endpoint
     AWS_ENDPOINT_URL_STS        = local.rgw_endpoint
-  }
-}
-
-resource "kubernetes_cron_job_v1" "image_generator" {
-  metadata {
-    name      = "shdrch-image-generator"
-    namespace = kubernetes_namespace_v1.shdrch.metadata[0].name
-  }
-
-  spec {
-    schedule                      = "0 4 * * 0"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-
-    job_template {
-      metadata {}
-      spec {
-        active_deadline_seconds = 1800
-        backoff_limit           = 0
-
-        template {
-          metadata {
-            labels = {
-              "app.kubernetes.io/name" = "shdrch-image-generator"
-              # No aether.sh/arm-ok label: image is amd64-only (Bun + buildah
-              # cross-arch limitation). Kyverno gate steers the pod to amd64
-              # workers, which is correct.
-            }
-          }
-          spec {
-            service_account_name            = kubernetes_service_account_v1.image_generator.metadata[0].name
-            automount_service_account_token = false
-            restart_policy                  = "OnFailure"
-            node_selector                   = { "kubernetes.io/arch" = "amd64" }
-
-            security_context {
-              run_as_non_root = true
-              run_as_user     = 1000
-              run_as_group    = 1000
-              seccomp_profile { type = "RuntimeDefault" }
-            }
-
-            container {
-              name              = "generator"
-              image             = local.image
-              image_pull_policy = "Always"
-
-              env_from {
-                secret_ref { name = kubernetes_secret_v1.env.metadata[0].name }
-              }
-
-              resources {
-                requests = { cpu = "100m", memory = "128Mi" }
-                limits   = { cpu = "500m", memory = "512Mi" }
-              }
-
-              security_context {
-                allow_privilege_escalation = false
-                read_only_root_filesystem  = true
-                run_as_non_root            = true
-                capabilities { drop = ["ALL"] }
-              }
-
-              volume_mount {
-                name       = "tmp"
-                mount_path = "/tmp"
-              }
-              volume_mount {
-                name       = "sts-token"
-                mount_path = "/var/run/secrets/sts"
-                read_only  = true
-              }
-            }
-
-            volume {
-              name = "tmp"
-              empty_dir {}
-            }
-            volume {
-              name = "sts-token"
-              projected {
-                sources {
-                  service_account_token {
-                    path               = "token"
-                    audience           = "sts.amazonaws.com"
-                    expiration_seconds = 3600
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
   }
 }
 
