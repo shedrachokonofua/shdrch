@@ -23,7 +23,7 @@ terraform {
   required_providers {
     sops       = { source = "carlpett/sops",        version = "~> 1.1" }
     kubernetes = { source = "hashicorp/kubernetes", version = "~> 2.30" }
-    aws        = { source = "hashicorp/aws",        version = "~> 5.60" }
+    aws        = { source = "hashicorp/aws",        version = "~> 6.0" }
   }
 }
 
