@@ -34,16 +34,18 @@ include:
 
 secret_detection:
   stage: secret-detection
+  tags: [build-stack-light]
 
 generate:images:
   stage: generate
+  tags: [build-stack-protected]
   image: docker.io/oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643
   needs: []
   id_tokens:
     OPENBAO_JWT:
       aud: https://bao.home.shdr.ch
   variables:
-    COMFYUI_HOST: "http://comfyui.ai-serving.svc.cluster.local:8188"
+    COMFYUI_HOST: "https://comfyui.home.shdr.ch"
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "schedule" || $GENERATE_IMAGES == "1")
   script:

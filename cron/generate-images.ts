@@ -140,8 +140,24 @@ async function requestImagePrompt(config: {
   return prompt;
 }
 
+function buildComfyuiHeaders(
+  comfyuiToken: string | null,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  return comfyuiToken
+    ? { ...extra, Authorization: `Bearer ${comfyuiToken}` }
+    : { ...extra };
+}
+
+function assertNotAuthRedirectOrDeny(label: string, res: Response) {
+  if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
+    throw new Error(`ComfyUI ${label} rejected (HTTP ${res.status}); check COMFYUI_TOKEN and gateway allowlist`);
+  }
+}
+
 async function queueComfyWorkflow(config: {
   comfyuiHost: string;
+  comfyuiToken: string | null;
   workflow: Workflow;
   imagePrompt: string;
   imageModel: string;
@@ -152,10 +168,12 @@ async function queueComfyWorkflow(config: {
 
   const res = await fetch(`${config.comfyuiHost}/prompt`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    redirect: 'manual',
+    headers: buildComfyuiHeaders(config.comfyuiToken, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prompt: currentWorkflow }),
   });
 
+  assertNotAuthRedirectOrDeny('prompt', res);
   if (!res.ok) throw new Error(`ComfyUI prompt failed: ${res.status} ${await res.text()}`);
 
   const body = await res.json() as { prompt_id: string };
@@ -174,11 +192,19 @@ function findFirstOutputImage(outputs: Record<string, any> | undefined): ComfyIm
   return null;
 }
 
-async function waitForComfyImage(comfyuiHost: string, promptId: string): Promise<ComfyImage | null> {
+async function waitForComfyImage(
+  comfyuiHost: string,
+  comfyuiToken: string | null,
+  promptId: string,
+): Promise<ComfyImage | null> {
   for (let attempts = 0; attempts < COMFYUI_POLL_ATTEMPTS; attempts++) {
     await Bun.sleep(COMFYUI_POLL_INTERVAL_MS);
 
-    const res = await fetch(`${comfyuiHost}/history/${promptId}`);
+    const res = await fetch(`${comfyuiHost}/history/${promptId}`, {
+      redirect: 'manual',
+      headers: buildComfyuiHeaders(comfyuiToken),
+    });
+    assertNotAuthRedirectOrDeny('history', res);
     if (!res.ok) continue;
 
     const history = await res.json() as Record<string, any>;
@@ -189,13 +215,21 @@ async function waitForComfyImage(comfyuiHost: string, promptId: string): Promise
   return null;
 }
 
-async function fetchComfyImageAsWebp(comfyuiHost: string, image: ComfyImage): Promise<Buffer> {
+async function fetchComfyImageAsWebp(
+  comfyuiHost: string,
+  comfyuiToken: string | null,
+  image: ComfyImage,
+): Promise<Buffer> {
   const viewUrl = new URL('/view', comfyuiHost);
   viewUrl.searchParams.set('filename', image.filename);
   viewUrl.searchParams.set('subfolder', image.subfolder || '');
   viewUrl.searchParams.set('type', image.type || 'output');
 
-  const res = await fetch(viewUrl.toString());
+  const res = await fetch(viewUrl.toString(), {
+    redirect: 'manual',
+    headers: buildComfyuiHeaders(comfyuiToken),
+  });
+  assertNotAuthRedirectOrDeny('view', res);
   if (!res.ok) throw new Error(`Image fetch failed: ${res.status}`);
 
   return sharp(await res.arrayBuffer())
@@ -209,6 +243,7 @@ async function generateImage(config: {
   outputDir: string;
   litellmHost: string;
   comfyuiHost: string;
+  comfyuiToken: string | null;
   apiKey: string;
 }): Promise<GeneratedImage | null> {
   const llmModel = pick(llmModels);
@@ -231,18 +266,19 @@ async function generateImage(config: {
 
   const promptId = await queueComfyWorkflow({
     comfyuiHost: config.comfyuiHost,
+    comfyuiToken: config.comfyuiToken,
     workflow: config.workflow,
     imagePrompt,
     imageModel,
   });
 
-  const outputImage = await waitForComfyImage(config.comfyuiHost, promptId);
+  const outputImage = await waitForComfyImage(config.comfyuiHost, config.comfyuiToken, promptId);
   if (!outputImage) {
     console.error(`  ERROR: Timeout waiting for image ${config.index}`);
     return null;
   }
 
-  const imageData = await fetchComfyImageAsWebp(config.comfyuiHost, outputImage);
+  const imageData = await fetchComfyImageAsWebp(config.comfyuiHost, config.comfyuiToken, outputImage);
   const hash = sha256Hex(imageData).slice(0, 12);
   const filename = `image-${hash}.webp`;
   const filepath = `${config.outputDir}/${filename}`;
@@ -273,13 +309,7 @@ function toManifest(results: GeneratedImage[]): ManifestEntry[] {
   }));
 }
 
-async function resolveLitellmApiKey(): Promise<string> {
-  if (process.env.LITELLM_API_KEY) return process.env.LITELLM_API_KEY;
-  const jwt = process.env.OPENBAO_JWT;
-  if (!jwt) {
-    throw new Error('Missing LITELLM_API_KEY (or OPENBAO_JWT for keyless OpenBao OIDC)');
-  }
-  const baoAddr = trimTrailingSlashes(process.env.OPENBAO_ADDR || 'https://bao.home.shdr.ch');
+async function openbaoLogin(baoAddr: string, jwt: string): Promise<string> {
   const role = process.env.OPENBAO_ROLE || 'shdrch-ci';
   const loginRes = await fetch(`${baoAddr}/v1/auth/jwt-gitlab/login`, {
     method: 'POST',
@@ -292,21 +322,53 @@ async function resolveLitellmApiKey(): Promise<string> {
   const loginBody = await loginRes.json() as { auth?: { client_token?: string } };
   const token = loginBody.auth?.client_token;
   if (!token) throw new Error('OpenBao JWT login returned no client_token');
+  return token;
+}
 
-  const secretRes = await fetch(`${baoAddr}/v1/kv/data/shdrch/litellm`, {
-    headers: { 'X-Vault-Token': token },
+async function readOpenbaoSecret(
+  baoAddr: string,
+  vaultToken: string,
+  path: string,
+  field: string,
+): Promise<string> {
+  const secretRes = await fetch(`${baoAddr}/v1/kv/data/${path}`, {
+    headers: { 'X-Vault-Token': vaultToken },
   });
   if (!secretRes.ok) {
-    throw new Error(`OpenBao KV read failed: HTTP ${secretRes.status}`);
+    throw new Error(`OpenBao KV read failed (${path}): HTTP ${secretRes.status}`);
   }
-  const secretBody = await secretRes.json() as { data?: { data?: { api_key?: string } } };
-  const apiKey = secretBody.data?.data?.api_key;
-  if (!apiKey) throw new Error('OpenBao secret kv/shdrch/litellm missing api_key');
-  return apiKey;
+  const secretBody = await secretRes.json() as { data?: { data?: Record<string, string | undefined> } };
+  const value = secretBody.data?.data?.[field];
+  if (!value) throw new Error(`OpenBao secret kv/${path} missing ${field}`);
+  return value;
+}
+
+async function resolveCredentials(): Promise<{ apiKey: string; comfyuiToken: string | null }> {
+  let apiKey = process.env.LITELLM_API_KEY || '';
+  let comfyuiToken: string | null = process.env.COMFYUI_TOKEN || null;
+
+  const jwt = process.env.OPENBAO_JWT;
+  const needOpenbao = !apiKey || (!comfyuiToken && Boolean(jwt));
+
+  if (needOpenbao) {
+    if (!jwt) {
+      throw new Error('Missing LITELLM_API_KEY (or OPENBAO_JWT for keyless OpenBao OIDC)');
+    }
+    const baoAddr = trimTrailingSlashes(process.env.OPENBAO_ADDR || 'https://bao.home.shdr.ch');
+    const vaultToken = await openbaoLogin(baoAddr, jwt);
+    if (!apiKey) {
+      apiKey = await readOpenbaoSecret(baoAddr, vaultToken, 'shdrch/litellm', 'api_key');
+    }
+    if (!comfyuiToken) {
+      comfyuiToken = await readOpenbaoSecret(baoAddr, vaultToken, 'shdrch/comfyui', 'token');
+    }
+  }
+
+  return { apiKey, comfyuiToken };
 }
 
 async function main() {
-  const apiKey = await resolveLitellmApiKey();
+  const { apiKey, comfyuiToken } = await resolveCredentials();
   const litellmHost = trimTrailingSlashes(process.env.LITELLM_HOST || 'https://litellm.home.shdr.ch');
   const comfyuiHost = trimTrailingSlashes(process.env.COMFYUI_HOST || 'https://comfyui.home.shdr.ch');
   const outputDir = process.env.IMAGE_OUTPUT_DIR || './public/images';
@@ -324,6 +386,7 @@ async function main() {
       outputDir,
       litellmHost,
       comfyuiHost,
+      comfyuiToken,
       apiKey,
     });
     if (result) results.push(result);
