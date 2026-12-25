@@ -12,24 +12,37 @@ stages: [secret-detection, generate, deploy]
 
 include:
   - template: Security/Secret-Detection.gitlab-ci.yml
-  - component: $CI_SERVER_FQDN/so/ci-templates/workflow@1
-  - component: $CI_SERVER_FQDN/so/ci-templates/pop-deploy@1
+  - project: so/ci-templates
+    ref: e6ffcce434709bd6f619cc08ef84277aed63bcb0
+    file: /templates-v2/workflow/template.yml
+  - project: so/ci-templates
+    ref: e6ffcce434709bd6f619cc08ef84277aed63bcb0
+    file: /templates-v2/pop-deploy/template.yml
     inputs:
+      module_sha: e6ffcce434709bd6f619cc08ef84277aed63bcb0
       job_name: deploy:site
       stage: deploy
       preserve_prefixes: "/images/"
       preview_mr: true
-      rules:
+      mr_rules:
+        - if: $CI_PIPELINE_SOURCE == "schedule" || $GENERATE_IMAGES == "1"
+          when: never
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      protected_rules:
         - if: $CI_PIPELINE_SOURCE == "schedule" || $GENERATE_IMAGES == "1"
           when: never
         - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  - component: $CI_SERVER_FQDN/so/ci-templates/pop-deploy@1
+  - project: so/ci-templates
+    ref: e6ffcce434709bd6f619cc08ef84277aed63bcb0
+    file: /templates-v2/pop-deploy/template.yml
     inputs:
+      module_sha: e6ffcce434709bd6f619cc08ef84277aed63bcb0
       job_name: deploy:with-images
       stage: deploy
       needs: [generate:images]
-      rules:
+      mr_rules:
+        - when: never
+      protected_rules:
         - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "schedule" || $GENERATE_IMAGES == "1")
 
 secret_detection:
@@ -56,8 +69,17 @@ generate:images:
 
 deploy:site:
   before_script:
+    - !reference [.aether-dagger-v2, before_script]
+    - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
+
+deploy:site:mr:
+  before_script:
+    - !reference [.aether-dagger-v2, before_script]
     - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
 
 deploy:with-images:
   before_script:
+    - !reference [.aether-dagger-v2, before_script]
     - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
+
+# trigger v2 MR pipeline verification
