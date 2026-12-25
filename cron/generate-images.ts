@@ -28,11 +28,11 @@ const COMFYUI_POLL_INTERVAL_MS = 1000;
 const WEBP_OPTIONS = { quality: 82, effort: 4 };
 
 const llmModels = [
-  'aether/qwen3.8-flash-next',
+  'aether/mistral-5-nano',
 ];
 
 const imageModels = [
-  'z_image_turbo_bf16.safetensors',
+  'flux-3-image-klein-Q8_0.gguf',
 ];
 
 const regions = [

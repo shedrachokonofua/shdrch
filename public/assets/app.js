@@ -280,7 +280,7 @@ function setBackground(pick) {
     bg.style.setProperty('--bg-image', `url('${imageUrl}')`);
     bg.classList.add('loaded');
     promptModelEl.textContent = pick.llm_model.split('/').pop();
-    imageModelEl.textContent = pick.image_model.replace('.safetensors', '');
+    imageModelEl.textContent = pick.image_model.replace(/\.(safetensors|gguf)$/, '');
     promptTextEl.textContent = pick.prompt;
   };
   preload.onerror = () => {

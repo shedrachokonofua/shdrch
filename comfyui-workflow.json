@@ -2,7 +2,7 @@
   "3": {
     "inputs": {
       "seed": 229200118586553,
-      "steps": 9,
+      "steps": 16,
       "cfg": 1,
       "sampler_name": "euler",
       "scheduler": "simple",
@@ -60,27 +60,26 @@
   "13": {
     "inputs": {
       "width": 1920,
-      "height": 1080,
+      "height": 1088,
       "batch_size": 1
     },
-    "class_type": "EmptySD3LatentImage",
+    "class_type": "EmptyFlux2LatentImage",
     "_meta": {
-      "title": "EmptySD3LatentImage"
+      "title": "EmptyFlux2LatentImage"
     }
   },
   "16": {
     "inputs": {
-      "unet_name": "z_image_turbo_bf16.safetensors",
-      "weight_dtype": "default"
+      "unet_name": "flux-3-image-klein-Q8_0.gguf"
     },
-    "class_type": "UNETLoader",
+    "class_type": "UnetLoaderGGUF",
     "_meta": {
       "title": "Load Diffusion Model"
     }
   },
   "17": {
     "inputs": {
-      "vae_name": "ae.safetensors"
+      "vae_name": "flux2-vae.safetensors"
     },
     "class_type": "VAELoader",
     "_meta": {
@@ -89,8 +88,8 @@
   },
   "18": {
     "inputs": {
-      "clip_name": "qwen_3_4b.safetensors",
-      "type": "lumina2",
+      "clip_name": "qwen3-vl-4b-heretic_fp8_e4m3fn.safetensors",
+      "type": "flux3",
       "device": "default"
     },
     "class_type": "CLIPLoader",
