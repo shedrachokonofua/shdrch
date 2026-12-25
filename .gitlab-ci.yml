@@ -69,8 +69,15 @@ generate:images:
 
 deploy:site:
   before_script:
+    - !reference [.aether-dagger-v2, before_script]
+    - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
+
+deploy:site:mr:
+  before_script:
+    - !reference [.aether-dagger-v2, before_script]
     - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
 
 deploy:with-images:
   before_script:
+    - !reference [.aether-dagger-v2, before_script]
     - sed -i "s/__ASSET_VERSION__/${CI_COMMIT_SHORT_SHA}/g" public/index.html
